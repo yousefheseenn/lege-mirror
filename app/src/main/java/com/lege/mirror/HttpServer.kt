@@ -87,6 +87,10 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                         "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
                         "Sec-WebSocket-Accept: " + accept + "\r\n\r\n").toByteArray())
                 out.flush()
+                try {
+                    s.soTimeout = 0
+                } catch (e: Exception) {
+                }
                 val c = WsConn(input, out, { t -> svc.onClientText(t) }, { })
                 svc.attachWs(c)
                 try {
