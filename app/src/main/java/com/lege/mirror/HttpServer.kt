@@ -129,7 +129,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                     "/api/blank" -> {
                         val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
                         svc.setBlank(j.optBoolean("on", false))
-                        respond(out, 200, "text/plain; charset=utf-8", if (svc.blankOn) "on" else "off".toByteArray())
+                        respond(out, 200, "text/plain; charset=utf-8", (if (svc.blankOn) "on" else "off").toByteArray())
                     }
                     else -> respond(out, 404, "text/plain; charset=utf-8", "no".toByteArray())
                 }
