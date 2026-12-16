@@ -62,6 +62,8 @@ class ScreenService : Service() {
     private var server: HttpServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var overlay: View? = null
+    private var keepOn: View? = null
+    private var dimLock: PowerManager.WakeLock? = null
     private var width = 0
     private var height = 0
     private var lastWidth = -1
@@ -87,6 +89,7 @@ class ScreenService : Service() {
         url = "http://" + localIp() + ":" + PORT
         startServer()
         keepAwake()
+        keepScreenOn()
         watchRotation()
     }
 
@@ -305,6 +308,43 @@ class ScreenService : Service() {
         }
     }
 
+    private fun keepScreenOn() {
+        if (Settings.canDrawOverlays(this)) {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val v = View(this)
+            v.setBackgroundColor(Color.TRANSPARENT)
+            val type = if (Build.VERSION.SDK_INT >= 26)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else
+                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+            val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                type, flags, PixelFormat.TRANSLUCENT
+            )
+            try {
+                wm.addView(v, lp)
+                keepOn = v
+                return
+            } catch (e: Exception) {
+            }
+        }
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            @Suppress("DEPRECATION")
+            val w = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "lege:screen")
+            w.setReferenceCounted(false)
+            w.acquire()
+            dimLock = w
+        } catch (e: Exception) {
+        }
+    }
+
     private fun keepAwake() {
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -357,6 +397,18 @@ class ScreenService : Service() {
         }
         server = null
         setBlank(false)
+        keepOn?.let {
+            try {
+                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it)
+            } catch (e: Exception) {
+            }
+        }
+        keepOn = null
+        try {
+            dimLock?.release()
+        } catch (e: Exception) {
+        }
+        dimLock = null
         try {
             virtualDisplay?.release()
             reader?.close()
