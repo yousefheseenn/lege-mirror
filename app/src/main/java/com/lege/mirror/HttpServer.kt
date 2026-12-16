@@ -97,7 +97,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                             j.optDouble("y", 0.5).toFloat(),
                             j.optLong("ms", 60L)
                         )
-                        respond(out, 200, "text/plain; charset=utf-8", if (ok) "ok" else "no".toByteArray())
+                        respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/swipe" -> {
                         val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
@@ -108,7 +108,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                             j.optDouble("y2", 0.5).toFloat(),
                             j.optLong("ms", 200L)
                         )
-                        respond(out, 200, "text/plain; charset=utf-8", if (ok) "ok" else "no".toByteArray())
+                        respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/key" -> {
                         val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
@@ -119,12 +119,12 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                         } else {
                             svc.global(a)
                         }
-                        respond(out, 200, "text/plain; charset=utf-8", if (ok) "ok" else "no".toByteArray())
+                        respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/text" -> {
                         val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
                         val ok = svc.typeText(j.optString("t", ""))
-                        respond(out, 200, "text/plain; charset=utf-8", if (ok) "ok" else "no".toByteArray())
+                        respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/blank" -> {
                         val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
