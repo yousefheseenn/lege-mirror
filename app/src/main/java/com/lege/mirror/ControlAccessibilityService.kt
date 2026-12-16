@@ -15,6 +15,11 @@ class ControlAccessibilityService : AccessibilityService() {
         var instance: ControlAccessibilityService? = null
     }
 
+    private val lock = Object()
+    private var inFlight = false
+    private var pendingPath: Path? = null
+    private var pendingMs = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -34,14 +39,60 @@ class ControlAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
-    fun gesture(path: Path, startMs: Long, durationMs: Long): Boolean {
+    fun gesture(path: Path, durationMs: Long): Boolean {
+        var dispatchPath: Path? = null
+        var dispatchMs = 0L
+        synchronized(lock) {
+            if (inFlight) {
+                pendingPath = path
+                pendingMs = durationMs
+                return true
+            }
+            inFlight = true
+            dispatchPath = path
+            dispatchMs = durationMs
+        }
+        return dispatch(dispatchPath!!, dispatchMs)
+    }
+
+    private fun dispatch(path: Path, ms: Long): Boolean {
         return try {
-            val stroke = GestureDescription.StrokeDescription(path, startMs, durationMs)
+            val stroke = GestureDescription.StrokeDescription(path, 0L, ms.coerceIn(16L, 5000L))
             val g = GestureDescription.Builder().addStroke(stroke).build()
-            dispatchGesture(g, null, null)
+            val ok = dispatchGesture(g, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    next()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    next()
+                }
+            }, null)
+            if (!ok) {
+                synchronized(lock) { inFlight = false }
+            }
+            ok
         } catch (e: Exception) {
+            synchronized(lock) { inFlight = false }
             false
         }
+    }
+
+    private fun next() {
+        var p: Path? = null
+        var ms = 0L
+        synchronized(lock) {
+            inFlight = false
+            val np = pendingPath
+            if (np != null) {
+                p = np
+                ms = pendingMs
+                pendingPath = null
+                inFlight = true
+            }
+        }
+        val path = p ?: return
+        dispatch(path, ms)
     }
 
     fun global(which: Int): Boolean {

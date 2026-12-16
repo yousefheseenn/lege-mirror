@@ -28,9 +28,11 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.View
 import android.view.WindowManager
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.CopyOnWriteArrayList
 
 class ScreenService : Service() {
 
@@ -56,22 +58,56 @@ class ScreenService : Service() {
     @Volatile
     var blankOn: Boolean = false
 
+    @Volatile
+    var fps: Int = 0
+
+    @Volatile
+    var vw: Int = 0
+
+    @Volatile
+    var vh: Int = 0
+
+    @Volatile
+    var codecName: String = "avc1.42E01E"
+
+    @Volatile
+    var mode: String = "h264"
+
+    private val clients = CopyOnWriteArrayList<WsConn>()
+
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var encoder: VideoEncoder? = null
     private var server: HttpServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var overlay: View? = null
     private var keepOn: View? = null
     private var dimLock: PowerManager.WakeLock? = null
-    private var width = 0
-    private var height = 0
     private var lastWidth = -1
     private var lastFrameAt = 0L
+    private var frameCount = 0
+    private var lastFpsAt = 0L
 
     private val main = Handler(Looper.getMainLooper())
     private var thread: HandlerThread? = null
     private var bg: Handler? = null
+
+    private var downX = 0f
+    private var downY = 0f
+    private var segX = 0f
+    private var segY = 0f
+    private var downAt = 0L
+    private var lastSegAt = 0L
+    private var touching = false
+    private var consumed = false
+
+    private val longPress = Runnable {
+        if (touching && !consumed) {
+            consumed = true
+            tapAt(downX, downY, 650L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -156,40 +192,87 @@ class ScreenService : Service() {
         val dm = metrics()
         val maxDim = 1280f
         val scale = minOf(1f, maxDim / maxOf(dm.widthPixels, dm.heightPixels).toFloat())
-        width = (dm.widthPixels * scale).toInt().let { if (it % 2 == 1) it + 1 else it }
-        height = (dm.heightPixels * scale).toInt().let { if (it % 2 == 1) it + 1 else it }
-        val h = bg ?: return
-        h.post {
-            try {
-                reader?.close()
-                virtualDisplay?.release()
-            } catch (e: Exception) {
+        var w = ((dm.widthPixels * scale).toInt() / 16) * 16
+        var h = ((dm.heightPixels * scale).toInt() / 16) * 16
+        if (w < 16) w = 16
+        if (h < 16) h = 16
+        vw = w
+        vh = h
+        val handler = bg ?: return
+        val currentMode = mode
+        handler.post {
+            releaseDisplay()
+            if (currentMode == "h264") {
+                val bitrate = if (w * h > 800000) 4000000 else 2500000
+                val enc = VideoEncoder(w, h, bitrate,
+                    { c ->
+                        codecName = c
+                        broadcastCfg()
+                    },
+                    { data, key -> onFrame(data, key) })
+                if (enc.start()) {
+                    encoder = enc
+                    virtualDisplay = projection?.createVirtualDisplay(
+                        "lege-mirror", w, h, dm.densityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, enc.surface, null, handler
+                    )
+                    broadcastCfg()
+                    enc.requestKeyFrame()
+                } else {
+                    mode = "mjpeg"
+                    handler.post { buildDisplay() }
+                }
+            } else {
+                val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+                r.setOnImageAvailableListener({ rd -> onImage(rd) }, handler)
+                reader = r
+                virtualDisplay = projection?.createVirtualDisplay(
+                    "lege-mirror", w, h, dm.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler
+                )
             }
-            val r = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-            r.setOnImageAvailableListener({ rd -> onImage(rd) }, h)
-            reader = r
-            virtualDisplay = projection?.createVirtualDisplay(
-                "lege-mirror", width, height, dm.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, h
-            )
         }
+    }
+
+    private fun releaseDisplay() {
+        try {
+            virtualDisplay?.release()
+        } catch (e: Exception) {
+        }
+        virtualDisplay = null
+        try {
+            reader?.close()
+        } catch (e: Exception) {
+        }
+        reader = null
+        try {
+            encoder?.release()
+        } catch (e: Exception) {
+        }
+        encoder = null
+    }
+
+    fun setMode(m: String) {
+        if (mode == m) return
+        mode = m
+        buildDisplay()
     }
 
     private fun onImage(rd: ImageReader) {
         val now = SystemClock.uptimeMillis()
         val img = rd.acquireLatestImage() ?: return
         try {
-            if (now - lastFrameAt < 90) return
+            if (now - lastFrameAt < 60) return
             val plane = img.planes[0]
             val buffer = plane.buffer
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
-            val padding = rowStride - pixelStride * width
-            val bmp = Bitmap.createBitmap(width + padding / pixelStride, height, Bitmap.Config.ARGB_8888)
+            val padding = rowStride - pixelStride * vw
+            val bmp = Bitmap.createBitmap(vw + padding / pixelStride, vh, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(buffer)
-            val cropped = if (padding == 0) bmp else Bitmap.createBitmap(bmp, 0, 0, width, height)
+            val cropped = if (padding == 0) bmp else Bitmap.createBitmap(bmp, 0, 0, vw, vh)
             val out = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, 55, out)
+            cropped.compress(Bitmap.CompressFormat.JPEG, 60, out)
             frame = out.toByteArray()
             lastFrameAt = now
             if (cropped !== bmp) cropped.recycle()
@@ -200,41 +283,146 @@ class ScreenService : Service() {
         }
     }
 
-    private fun watchRotation() {
-        val dmr = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        dmr.registerDisplayListener(object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) {}
-            override fun onDisplayRemoved(displayId: Int) {}
-            override fun onDisplayChanged(displayId: Int) {
-                if (displayId != Display.DEFAULT_DISPLAY) return
-                val m = metrics()
-                if (m.widthPixels != lastWidth) {
-                    lastWidth = m.widthPixels
-                    if (projection != null) buildDisplay()
+    private fun onFrame(data: ByteArray, key: Boolean) {
+        frameCount++
+        val now = SystemClock.uptimeMillis()
+        if (now - lastFpsAt >= 1000) {
+            fps = frameCount
+            frameCount = 0
+            lastFpsAt = now
+        }
+        if (clients.isEmpty()) return
+        val out = ByteArray(data.size + 1)
+        out[0] = if (key) 1 else 0
+        System.arraycopy(data, 0, out, 1, data.size)
+        for (c in clients) {
+            if (c.open) c.sendBinary(out)
+        }
+    }
+
+    private fun broadcastCfg() {
+        val o = JSONObject()
+        o.put("t", "cfg")
+        o.put("codec", codecName)
+        o.put("w", vw)
+        o.put("h", vh)
+        val s = o.toString()
+        for (c in clients) {
+            if (c.open) c.sendText(s)
+        }
+    }
+
+    fun attachWs(conn: WsConn) {
+        clients.add(conn)
+        if (mode != "h264") {
+            mode = "h264"
+            buildDisplay()
+        } else {
+            broadcastCfg()
+            encoder?.requestKeyFrame()
+        }
+    }
+
+    fun detachWs(conn: WsConn) {
+        clients.remove(conn)
+    }
+
+    fun clientCount(): Int = clients.size
+
+    fun onClientText(text: String) {
+        try {
+            val j = JSONObject(text)
+            when (j.optString("t")) {
+                "d" -> touchDown(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat())
+                "m" -> touchMove(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat())
+                "u" -> touchUp(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat())
+                "key" -> {
+                    val a = j.optString("a", "")
+                    if (a == "wake") wakeScreen() else global(a)
                 }
+                "text" -> typeText(j.optString("s", ""))
+                "blank" -> setBlank(j.optBoolean("on", false))
+                "mode" -> setMode(j.optString("v", "h264"))
             }
-        }, main)
+        } catch (e: Exception) {
+        }
     }
 
-    fun injectTap(nx: Float, ny: Float, ms: Long): Boolean {
-        val svc = ControlAccessibilityService.instance ?: return false
+    private fun touchDown(x: Float, y: Float) {
+        downX = x
+        downY = y
+        segX = x
+        segY = y
+        downAt = SystemClock.uptimeMillis()
+        lastSegAt = downAt
+        touching = true
+        consumed = false
+        main.removeCallbacks(longPress)
+        main.postDelayed(longPress, 480L)
+    }
+
+    private fun touchMove(x: Float, y: Float) {
+        if (!touching || consumed) return
+        val now = SystemClock.uptimeMillis()
+        val dx = x - downX
+        val dy = y - downY
+        if (Math.abs(dx) > 0.01f || Math.abs(dy) > 0.01f) main.removeCallbacks(longPress)
+        if (now - lastSegAt >= 90) {
+            val dur = (now - lastSegAt).coerceIn(50L, 180L)
+            segment(segX, segY, x, y, dur)
+            segX = x
+            segY = y
+            lastSegAt = now
+        }
+    }
+
+    private fun touchUp(x: Float, y: Float) {
+        if (!touching) return
+        touching = false
+        main.removeCallbacks(longPress)
+        if (consumed) return
+        val now = SystemClock.uptimeMillis()
+        val dx = x - downX
+        val dy = y - downY
+        val dist = Math.sqrt((dx * dx + dy * dy).toDouble())
+        if (dist < 0.02 && now - downAt < 500) {
+            tapAt(x, y, 60L)
+        } else if (dist >= 0.02) {
+            val dur = (now - lastSegAt).coerceIn(40L, 150L)
+            segment(segX, segY, x, y, dur)
+        }
+    }
+
+    private fun tapAt(nx: Float, ny: Float, ms: Long) {
+        val svc = ControlAccessibilityService.instance ?: return
         val dm = metrics()
-        val x = nx.coerceIn(0f, 1f) * dm.widthPixels
-        val y = ny.coerceIn(0f, 1f) * dm.heightPixels
         val path = Path()
-        path.moveTo(x.coerceIn(0f, dm.widthPixels - 1f), y.coerceIn(0f, dm.heightPixels - 1f))
-        return svc.gesture(path, 0L, ms.coerceIn(40L, 3000L))
+        path.moveTo((nx.coerceIn(0f, 1f) * dm.widthPixels).coerceIn(0f, dm.widthPixels - 1f),
+            (ny.coerceIn(0f, 1f) * dm.heightPixels).coerceIn(0f, dm.heightPixels - 1f))
+        svc.gesture(path, ms)
     }
 
-    fun injectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
-        val svc = ControlAccessibilityService.instance ?: return false
+    private fun segment(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {
+        val svc = ControlAccessibilityService.instance ?: return
         val dm = metrics()
         val path = Path()
         path.moveTo((x1.coerceIn(0f, 1f) * dm.widthPixels).coerceIn(0f, dm.widthPixels - 1f),
             (y1.coerceIn(0f, 1f) * dm.heightPixels).coerceIn(0f, dm.heightPixels - 1f))
         path.lineTo((x2.coerceIn(0f, 1f) * dm.widthPixels).coerceIn(0f, dm.widthPixels - 1f),
             (y2.coerceIn(0f, 1f) * dm.heightPixels).coerceIn(0f, dm.heightPixels - 1f))
-        return svc.gesture(path, 0L, ms.coerceIn(80L, 3000L))
+        svc.gesture(path, ms)
+    }
+
+    fun injectTap(nx: Float, ny: Float, ms: Long): Boolean {
+        if (ControlAccessibilityService.instance == null) return false
+        tapAt(nx, ny, ms)
+        return true
+    }
+
+    fun injectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
+        if (ControlAccessibilityService.instance == null) return false
+        segment(x1, y1, x2, y2, ms)
+        return true
     }
 
     fun global(action: String): Boolean {
@@ -356,6 +544,22 @@ class ScreenService : Service() {
         }
     }
 
+    private fun watchRotation() {
+        val dmr = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        dmr.registerDisplayListener(object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != Display.DEFAULT_DISPLAY) return
+                val m = metrics()
+                if (m.widthPixels != lastWidth) {
+                    lastWidth = m.widthPixels
+                    if (projection != null) buildDisplay()
+                }
+            }
+        }, main)
+    }
+
     private fun startServer() {
         if (server != null) return
         val s = HttpServer(PORT, this)
@@ -391,6 +595,13 @@ class ScreenService : Service() {
     }
 
     override fun onDestroy() {
+        for (c in clients) {
+            try {
+                c.open = false
+            } catch (e: Exception) {
+            }
+        }
+        clients.clear()
         try {
             server?.stop()
         } catch (e: Exception) {
@@ -409,14 +620,11 @@ class ScreenService : Service() {
         } catch (e: Exception) {
         }
         dimLock = null
+        releaseDisplay()
         try {
-            virtualDisplay?.release()
-            reader?.close()
             projection?.stop()
         } catch (e: Exception) {
         }
-        virtualDisplay = null
-        reader = null
         projection = null
         try {
             wakeLock?.release()

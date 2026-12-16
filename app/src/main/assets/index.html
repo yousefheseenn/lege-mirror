@@ -9,7 +9,6 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>شاشة التلفون</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -31,12 +30,14 @@
   .msg { color: #ffb4b4; font-size: 14px; min-height: 20px; margin-top: 14px; }
   .found { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   #main { display: flex; flex-direction: column; height: 100%; }
-  #bar { display: flex; gap: 8px; padding: 8px 10px; align-items: center; flex-wrap: wrap;
+  #bar { display: flex; gap: 6px; padding: 6px 8px; align-items: center; flex-wrap: wrap;
     background: #111119; border-bottom: 1px solid #22222e; }
-  #bar button { padding: 9px 12px; font-size: 14px; }
-  #txtIn { flex: 1 1 160px; width: auto; padding: 9px 12px; font-size: 14px; }
+  #bar button { padding: 8px 10px; font-size: 14px; }
+  #txtIn { flex: 1 1 140px; width: auto; padding: 8px 10px; font-size: 14px; }
   #stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; position: relative; }
-  #scr { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; touch-action: none; user-select: none; }
+  #scr { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; display: block; }
+  #stats { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.55); color: #8fe08f;
+    font: 12px/1.4 ui-monospace, monospace; padding: 4px 7px; border-radius: 8px; pointer-events: none; direction: ltr; }
   #offline { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     background: rgba(0,0,0,.82); color: #ffb4b4; font-size: 18px; text-align: center; padding: 20px; }
 </style>
@@ -45,7 +46,7 @@
 
 <div id="setup">
   <h1>شاشة التلفون</h1>
-  <p>افتح التطبيق على التلفون و اضغط «ابدأ». هتلاقي عنوان و رقم سري مكتوبين على شاشة التلفون. اكتبهم هنا مرة واحدة و هيتحفظوا.</p>
+  <p>افتح التطبيق على التلفون و اضغط «ابدأ». هتلاقي عنوان و رقم سري على شاشة التلفون. اكتبهم هنا مرة واحدة.</p>
   <label>عنوان التلفون</label>
   <input id="baseIn" dir="ltr" placeholder="http://192.168.1.5:8080">
   <label>الرقم السري</label>
@@ -70,7 +71,9 @@
     <button id="gear">⚙</button>
   </div>
   <div id="stage">
-    <img id="scr" alt="">
+    <canvas id="scr"></canvas>
+    <img id="mjpeg" class="hidden" alt="">
+    <div id="stats"></div>
     <div id="offline" class="hidden">الاتصال قطع. اضغط ⚙ و اتأكد إن التلفون و التابلت على نفس الواي فاي.</div>
   </div>
 </div>
@@ -81,28 +84,29 @@
   var base = localStorage.getItem('lm_base') || location.origin;
   var pin = localStorage.getItem('lm_pin') || '';
   var blankOn = false;
-  var alive = true;
+  var ws = null;
+  var decoder = null;
+  var videoW = 0, videoH = 0;
+  var usingMjpeg = false;
+  var frames = 0, fpsShown = 0, bytes = 0, kbps = 0, lastStat = 0;
+  var reconnectTimer = null;
+  var alive = false;
+
+  var canvas = $('scr');
+  var ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true });
 
   function msg(t) { $('setupMsg').textContent = t || ''; }
-
-  function url(path) {
-    return base + path + (path.indexOf('?') >= 0 ? '&' : '?') + 'pin=' + encodeURIComponent(pin);
-  }
-
-  function api(path, body) {
-    return fetch(url(path), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {})
-    });
-  }
 
   function normalize(v) {
     v = (v || '').trim().replace(/\/+$/, '');
     if (!v) return '';
-    if (v.indexOf('http://') !== 0 && v.indexOf('https://') !== 0) v = 'http://' + v;
-    if (!/:\d+$/.test(v.replace('http://', '').replace('https://', ''))) v = v + ':8080';
-    return v;
+    v = v.replace(/^https?:\/\//, '');
+    if (!/:\d+$/.test(v)) v = v + ':8080';
+    return 'http://' + v;
+  }
+
+  function wsUrl() {
+    return base.replace(/^http/, 'ws') + '/ws?pin=' + encodeURIComponent(pin);
   }
 
   function connect() {
@@ -128,82 +132,173 @@
   function start() {
     $('setup').classList.add('hidden');
     $('main').classList.remove('hidden');
-    $('scr').src = base + '/stream?pin=' + encodeURIComponent(pin);
     if (document.documentElement.requestFullscreen) {
       document.documentElement.requestFullscreen().catch(function () {});
     }
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(function () {});
     }
-    setInterval(check, 4000);
+    openSocket();
+    setInterval(tick, 500);
   }
 
-  function check() {
-    var c = new AbortController();
-    var t = setTimeout(function () { c.abort(); }, 4000);
-    fetch(base + '/api/ping', { signal: c.signal, cache: 'no-store' })
-      .then(function () { clearTimeout(t); if (!alive) { alive = true; $('offline').classList.add('hidden'); $('scr').src = base + '/stream?pin=' + encodeURIComponent(pin) + '&t=' + Date.now(); } })
-      .catch(function () { clearTimeout(t); alive = false; $('offline').classList.remove('hidden'); });
+  function openSocket() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    try {
+      ws = new WebSocket(wsUrl());
+    } catch (e) {
+      fallbackMjpeg();
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = function () {
+      alive = true;
+      $('offline').classList.add('hidden');
+    };
+    ws.onclose = function () {
+      alive = false;
+      $('offline').classList.remove('hidden');
+      reconnectTimer = setTimeout(openSocket, 1500);
+    };
+    ws.onerror = function () { };
+    ws.onmessage = function (ev) {
+      if (typeof ev.data === 'string') {
+        try { onText(JSON.parse(ev.data)); } catch (e) { }
+      } else {
+        onChunk(new Uint8Array(ev.data));
+      }
+    };
   }
 
-  var img = $('scr');
-  var startPt = null, startT = 0, moved = false;
+  function onText(m) {
+    if (m.t === 'cfg') setupDecoder(m.codec, m.w, m.h);
+  }
+
+  function setupDecoder(codec, w, h) {
+    if (!('VideoDecoder' in window)) { fallbackMjpeg(); return; }
+    if (usingMjpeg) return;
+    videoW = w; videoH = h;
+    canvas.width = w; canvas.height = h;
+    if (decoder) { try { decoder.close(); } catch (e) { } decoder = null; }
+    try {
+      decoder = new VideoDecoder({
+        output: function (frame) {
+          try { ctx2d.drawImage(frame, 0, 0); } catch (e) { }
+          frame.close();
+          frames++;
+        },
+        error: function () { }
+      });
+      decoder.configure({ codec: codec, optimizeForLatency: true, avc: { format: 'annexb' } });
+    } catch (e) {
+      decoder = null;
+      fallbackMjpeg();
+    }
+  }
+
+  function onChunk(u8) {
+    if (!decoder || decoder.state !== 'configured') return;
+    if (u8.byteLength < 2) return;
+    var key = u8[0] === 1;
+    var data = u8.subarray(1);
+    bytes += data.byteLength;
+    try {
+      decoder.decode(new EncodedVideoChunk({
+        type: key ? 'key' : 'delta',
+        timestamp: Math.round(performance.now() * 1000),
+        data: data
+      }));
+    } catch (e) { }
+  }
+
+  function fallbackMjpeg() {
+    if (usingMjpeg) return;
+    usingMjpeg = true;
+    try { if (decoder) decoder.close(); } catch (e) { }
+    decoder = null;
+    $('scr').classList.add('hidden');
+    var img = $('mjpeg');
+    img.classList.remove('hidden');
+    img.src = base + '/stream?pin=' + encodeURIComponent(pin) + '&t=' + Date.now();
+  }
+
+  function tick() {
+    var now = performance.now();
+    if (lastStat) {
+      var dt = (now - lastStat) / 1000;
+      fpsShown = Math.round(frames / dt);
+      kbps = Math.round(bytes / 1024 / dt);
+      frames = 0;
+      bytes = 0;
+      var q = decoder ? decoder.decodeQueueSize : 0;
+      var lag = ws ? ws.bufferedAmount : 0;
+      $('stats').textContent = (usingMjpeg ? 'MJPEG ' : 'H264 ') + fpsShown + ' fps  ' + kbps + ' KB/s  q' + q + ' b' + lag;
+    }
+    lastStat = now;
+  }
+
+  function send(o) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(o));
+  }
+
+  var pending = null, rafId = 0;
+
+  function sendMove(x, y) {
+    pending = { x: x, y: y };
+    if (!rafId) {
+      rafId = requestAnimationFrame(function () {
+        rafId = 0;
+        if (pending) { send({ t: 'm', x: pending.x, y: pending.y }); pending = null; }
+      });
+    }
+  }
 
   function pos(e) {
-    var r = img.getBoundingClientRect();
+    var r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   }
 
-  img.addEventListener('pointerdown', function (e) {
-    if (!alive) return;
-    startPt = pos(e); startT = Date.now(); moved = false;
-    try { img.setPointerCapture(e.pointerId); } catch (err) {}
-    e.preventDefault();
-  });
-
-  img.addEventListener('pointermove', function (e) {
-    if (!startPt) return;
+  canvas.addEventListener('pointerdown', function (e) {
+    if (usingMjpeg) return;
     var p = pos(e);
-    if (Math.abs(p.x - startPt.x) > 0.02 || Math.abs(p.y - startPt.y) > 0.02) moved = true;
+    send({ t: 'd', x: p.x, y: p.y });
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { }
     e.preventDefault();
-  });
+  }, { passive: false });
 
-  img.addEventListener('pointerup', function (e) {
-    if (!startPt) return;
+  canvas.addEventListener('pointermove', function (e) {
+    if (usingMjpeg) return;
     var p = pos(e);
-    var dt = Date.now() - startT;
-    var dx = p.x - startPt.x, dy = p.y - startPt.y;
-    var dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist < 0.025 && dt < 700) {
-      api('/api/tap', { x: p.x, y: p.y, ms: 60 });
-    } else if (dist < 0.025) {
-      api('/api/tap', { x: p.x, y: p.y, ms: 700 });
-    } else {
-      api('/api/swipe', { x1: startPt.x, y1: startPt.y, x2: p.x, y2: p.y, ms: Math.max(120, Math.min(dt, 900)) });
-    }
-    startPt = null;
+    sendMove(p.x, p.y);
     e.preventDefault();
-  });
+  }, { passive: false });
 
-  img.addEventListener('pointercancel', function () { startPt = null; });
-  img.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  canvas.addEventListener('pointerup', function (e) {
+    if (usingMjpeg) return;
+    var p = pos(e);
+    send({ t: 'u', x: p.x, y: p.y });
+    e.preventDefault();
+  }, { passive: false });
+
+  canvas.addEventListener('pointercancel', function () { send({ t: 'u', x: 0.5, y: 0.5 }); });
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
   Array.prototype.forEach.call(document.querySelectorAll('#bar button[data-key]'), function (b) {
-    b.addEventListener('click', function () { api('/api/key', { a: b.getAttribute('data-key') }); });
+    b.addEventListener('click', function () { send({ t: 'key', a: b.getAttribute('data-key') }); });
   });
 
-  $('wakeBtn').addEventListener('click', function () { api('/api/key', { a: 'wake' }); });
+  $('wakeBtn').addEventListener('click', function () { send({ t: 'key', a: 'wake' }); });
 
   $('blankBtn').addEventListener('click', function () {
     blankOn = !blankOn;
-    api('/api/blank', { on: blankOn });
+    send({ t: 'blank', on: blankOn });
     $('blankBtn').textContent = blankOn ? 'شاشة عادية' : 'شاشة سودا';
   });
 
   $('sendTxt').addEventListener('click', function () {
     var t = $('txtIn').value;
     if (!t) return;
-    api('/api/text', { t: t });
+    send({ t: 'text', s: t });
     $('txtIn').value = '';
   });
 
@@ -234,7 +329,7 @@
       for (var i = 1; i < 255; i++) {
         (function (host) {
           var c = new AbortController();
-          var t = setTimeout(function () { c.abort(); }, 1500);
+          var t = setTimeout(function () { c.abort(); }, 1200);
           jobs.push(fetch('http://' + host + ':8080/api/ping', { mode: 'no-cors', cache: 'no-store', signal: c.signal })
             .then(function () { clearTimeout(t); if (hits.indexOf(host) < 0) hits.push(host); })
             .catch(function () { clearTimeout(t); }));

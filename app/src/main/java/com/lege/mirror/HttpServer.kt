@@ -20,6 +20,8 @@ class HttpServer(private val port: Int, private val ctx: Context) {
 
     private val pool = Executors.newCachedThreadPool()
 
+    private class Head(val line: String, val length: Int, val headers: Map<String, String>)
+
     fun start() {
         val ss = ServerSocket(port)
         socket = ss
@@ -49,8 +51,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
             val input = s.getInputStream()
             val out = BufferedOutputStream(s.getOutputStream())
             val head = readHead(input) ?: return
-            val first = head.first.substringBefore("\r\n")
-            val parts = first.split(" ")
+            val parts = head.line.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
             val target = parts[1]
@@ -58,9 +59,10 @@ class HttpServer(private val port: Int, private val ctx: Context) {
             val path = if (qi >= 0) target.substring(0, qi) else target
             val query = if (qi >= 0) target.substring(qi + 1) else ""
             val q = parseQuery(query)
-            val body = readBody(input, head.second)
+            val body = readBody(input, head.length)
 
             val svc = ScreenService.instance
+
             if (path == "/api/ping") {
                 respond(out, 200, "text/plain; charset=utf-8", "ok".toByteArray())
                 return
@@ -69,14 +71,48 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                 respond(out, 503, "text/plain; charset=utf-8", "stopped".toByteArray())
                 return
             }
+
+            if (path == "/ws") {
+                if (q["pin"] != svc.pin) {
+                    respond(out, 401, "text/plain; charset=utf-8", "pin".toByteArray())
+                    return
+                }
+                val key = head.headers["sec-websocket-key"]
+                if (key == null) {
+                    respond(out, 400, "text/plain; charset=utf-8", "no key".toByteArray())
+                    return
+                }
+                val accept = WsConn.accept(key)
+                out.write(("HTTP/1.1 101 Switching Protocols\r\n" +
+                        "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
+                        "Sec-WebSocket-Accept: " + accept + "\r\n\r\n").toByteArray())
+                out.flush()
+                val c = WsConn(input, out, { t -> svc.onClientText(t) }, { })
+                svc.attachWs(c)
+                try {
+                    c.readLoop()
+                } finally {
+                    c.open = false
+                    svc.detachWs(c)
+                }
+                return
+            }
+
             if (path == "/stream") {
                 if (q["pin"] != svc.pin) {
                     respond(out, 401, "text/plain; charset=utf-8", "pin".toByteArray())
                     return
                 }
+                svc.setMode("mjpeg")
+                var waited = 0
+                while (svc.frame == null && waited < 3000) {
+                    Thread.sleep(50)
+                    waited += 50
+                }
                 stream(s, out, svc)
                 return
             }
+
             if (path.startsWith("/api/")) {
                 if (q["pin"] != svc.pin) {
                     respond(out, 401, "text/plain; charset=utf-8", "pin".toByteArray())
@@ -88,10 +124,15 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                         o.put("ok", true)
                         o.put("url", svc.url)
                         o.put("blank", svc.blankOn)
+                        o.put("fps", svc.fps)
+                        o.put("mode", svc.mode)
+                        o.put("clients", svc.clientCount())
+                        o.put("w", svc.vw)
+                        o.put("h", svc.vh)
                         respond(out, 200, "application/json; charset=utf-8", o.toString().toByteArray())
                     }
                     "/api/tap" -> {
-                        val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
+                        val j = parse(body)
                         val ok = svc.injectTap(
                             j.optDouble("x", 0.5).toFloat(),
                             j.optDouble("y", 0.5).toFloat(),
@@ -100,7 +141,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                         respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/swipe" -> {
-                        val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
+                        val j = parse(body)
                         val ok = svc.injectSwipe(
                             j.optDouble("x1", 0.5).toFloat(),
                             j.optDouble("y1", 0.5).toFloat(),
@@ -111,7 +152,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                         respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/key" -> {
-                        val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
+                        val j = parse(body)
                         val a = j.optString("a", "")
                         val ok = if (a == "wake") {
                             svc.wakeScreen()
@@ -122,12 +163,12 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                         respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/text" -> {
-                        val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
+                        val j = parse(body)
                         val ok = svc.typeText(j.optString("t", ""))
                         respond(out, 200, "text/plain; charset=utf-8", (if (ok) "ok" else "no").toByteArray())
                     }
                     "/api/blank" -> {
-                        val j = try { JSONObject(body.ifEmpty { "{}" }) } catch (e: Exception) { JSONObject() }
+                        val j = parse(body)
                         svc.setBlank(j.optBoolean("on", false))
                         respond(out, 200, "text/plain; charset=utf-8", (if (svc.blankOn) "on" else "off").toByteArray())
                     }
@@ -156,6 +197,14 @@ class HttpServer(private val port: Int, private val ctx: Context) {
         }
     }
 
+    private fun parse(body: String): JSONObject {
+        return try {
+            JSONObject(body.ifEmpty { "{}" })
+        } catch (e: Exception) {
+            JSONObject()
+        }
+    }
+
     private fun stream(s: Socket, out: OutputStream, svc: ScreenService) {
         out.write(("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n" +
                 "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
@@ -170,7 +219,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                 out.flush()
                 last = f
             }
-            Thread.sleep(25)
+            Thread.sleep(20)
         }
     }
 
@@ -182,7 +231,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
         out.flush()
     }
 
-    private fun readHead(input: InputStream): Pair<String, Int>? {
+    private fun readHead(input: InputStream): Head? {
         val sb = StringBuilder()
         while (true) {
             val b = input.read()
@@ -193,14 +242,20 @@ class HttpServer(private val port: Int, private val ctx: Context) {
             if (n > 16384) break
         }
         val text = sb.toString()
+        val lines = text.split("\r\n")
+        val headers = HashMap<String, String>()
         var len = 0
-        for (l in text.split("\r\n")) {
-            val i = l.indexOf(':')
-            if (i > 0 && l.substring(0, i).trim().equals("Content-Length", true)) {
-                len = l.substring(i + 1).trim().toIntOrNull() ?: 0
+        for (i in 1 until lines.size) {
+            val l = lines[i]
+            val idx = l.indexOf(':')
+            if (idx > 0) {
+                val k = l.substring(0, idx).trim().lowercase()
+                val v = l.substring(idx + 1).trim()
+                headers[k] = v
+                if (k == "content-length") len = v.toIntOrNull() ?: 0
             }
         }
-        return Pair(text, len)
+        return Head(lines.firstOrNull() ?: "", len, headers)
     }
 
     private fun readBody(input: InputStream, length: Int): String {
