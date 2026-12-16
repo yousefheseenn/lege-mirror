@@ -203,8 +203,8 @@ class ScreenService : Service() {
         handler.post {
             releaseDisplay()
             if (currentMode == "h264") {
-                val bitrate = if (w * h > 800000) 4000000 else 2500000
-                val enc = VideoEncoder(w, h, bitrate,
+                val bitrate = if (w * h > 800000) 6000000 else 3500000
+                val enc = VideoEncoder(w, h, bitrate, 60,
                     { c ->
                         codecName = c
                         broadcastCfg()
