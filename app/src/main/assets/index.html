@@ -254,16 +254,21 @@
     });
   });
 
-  if (pin && localStorage.getItem('lm_base')) {
-    $('baseIn').value = localStorage.getItem('lm_base');
-    $('pinIn').value = pin;
+  var qp = new URLSearchParams(location.search).get('pin');
+  if (qp) {
+    pin = qp;
+    base = location.origin;
+    localStorage.setItem('lm_pin', pin);
+    localStorage.setItem('lm_base', base);
+  }
+  $('baseIn').value = base;
+  $('pinIn').value = pin;
+  if (pin) {
     var c = new AbortController();
     var t = setTimeout(function () { c.abort(); }, 4000);
     fetch(base + '/api/ping', { signal: c.signal, cache: 'no-store' })
       .then(function () { clearTimeout(t); start(); })
       .catch(function () { clearTimeout(t); });
-  } else {
-    $('baseIn').value = location.origin;
   }
 })();
 </script>
