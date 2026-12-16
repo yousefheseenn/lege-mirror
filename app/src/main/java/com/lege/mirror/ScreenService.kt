@@ -252,7 +252,7 @@ class ScreenService : Service() {
         encoder = null
     }
 
-    fun setMode(m: String) {
+    fun switchMode(m: String) {
         if (mode == m) return
         mode = m
         buildDisplay()
@@ -342,7 +342,7 @@ class ScreenService : Service() {
                 }
                 "text" -> typeText(j.optString("s", ""))
                 "blank" -> setBlank(j.optBoolean("on", false))
-                "mode" -> setMode(j.optString("v", "h264"))
+                "mode" -> switchMode(j.optString("v", "h264"))
             }
         } catch (e: Exception) {
         }

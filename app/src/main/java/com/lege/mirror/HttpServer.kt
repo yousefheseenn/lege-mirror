@@ -107,7 +107,7 @@ class HttpServer(private val port: Int, private val ctx: Context) {
                     respond(out, 401, "text/plain; charset=utf-8", "pin".toByteArray())
                     return
                 }
-                svc.setMode("mjpeg")
+                svc.switchMode("mjpeg")
                 var waited = 0
                 while (svc.frame == null && waited < 3000) {
                     Thread.sleep(50)
