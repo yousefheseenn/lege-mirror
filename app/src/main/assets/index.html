@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0b0b0f">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>شاشة التلفون</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #0b0b0f; color: #e8e8f0;
+    font-family: -apple-system, "Segoe UI", Roboto, "Noto Kufi Arabic", sans-serif; overscroll-behavior: none; }
+  .hidden { display: none !important; }
+  #setup { max-width: 460px; margin: 0 auto; padding: 28px 18px; }
+  #setup h1 { font-size: 24px; margin: 8px 0 18px; }
+  #setup p { color: #9a9aac; font-size: 15px; line-height: 1.6; margin: 0 0 18px; }
+  label { display: block; font-size: 13px; color: #8a8a9c; margin: 14px 0 6px; }
+  input { width: 100%; padding: 13px; border-radius: 12px; border: 1px solid #2a2a38; background: #15151d;
+    color: #e8e8f0; font-size: 16px; }
+  button { padding: 12px 16px; border-radius: 12px; border: 1px solid #2a2a38; background: #1b1b26;
+    color: #e8e8f0; font-size: 15px; font-family: inherit; }
+  button:active { background: #2b2b3a; }
+  button.primary { background: #2f6bff; border-color: #2f6bff; color: #fff; }
+  .row { display: flex; gap: 10px; margin-top: 20px; }
+  .row button { flex: 1; }
+  .msg { color: #ffb4b4; font-size: 14px; min-height: 20px; margin-top: 14px; }
+  .found { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #main { display: flex; flex-direction: column; height: 100%; }
+  #bar { display: flex; gap: 8px; padding: 8px 10px; align-items: center; flex-wrap: wrap;
+    background: #111119; border-bottom: 1px solid #22222e; }
+  #bar button { padding: 9px 12px; font-size: 14px; }
+  #txtIn { flex: 1 1 160px; width: auto; padding: 9px 12px; font-size: 14px; }
+  #stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; position: relative; }
+  #scr { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; touch-action: none; user-select: none; }
+  #offline { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.82); color: #ffb4b4; font-size: 18px; text-align: center; padding: 20px; }
+</style>
+</head>
+<body>
+
+<div id="setup">
+  <h1>شاشة التلفون</h1>
+  <p>افتح التطبيق على التلفون و اضغط «ابدأ». هتلاقي عنوان و رقم سري مكتوبين على شاشة التلفون. اكتبهم هنا مرة واحدة و هيتحفظوا.</p>
+  <label>عنوان التلفون</label>
+  <input id="baseIn" dir="ltr" placeholder="http://192.168.1.5:8080">
+  <label>الرقم السري</label>
+  <input id="pinIn" dir="ltr" inputmode="numeric" placeholder="1234">
+  <div class="row">
+    <button id="connectBtn" class="primary">اتصل</button>
+    <button id="scanBtn">دوّر عليه</button>
+  </div>
+  <div class="msg" id="setupMsg"></div>
+  <div class="found" id="found"></div>
+</div>
+
+<div id="main" class="hidden">
+  <div id="bar">
+    <button data-key="back">رجوع</button>
+    <button data-key="home">الرئيسية</button>
+    <button data-key="recents">التطبيقات</button>
+    <button id="wakeBtn">صحّي الشاشة</button>
+    <button id="blankBtn">شاشة سودا</button>
+    <input id="txtIn" placeholder="اكتب على التلفون...">
+    <button id="sendTxt">ابعت</button>
+    <button id="gear">⚙</button>
+  </div>
+  <div id="stage">
+    <img id="scr" alt="">
+    <div id="offline" class="hidden">الاتصال قطع. اضغط ⚙ و اتأكد إن التلفون و التابلت على نفس الواي فاي.</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var base = localStorage.getItem('lm_base') || location.origin;
+  var pin = localStorage.getItem('lm_pin') || '';
+  var blankOn = false;
+  var alive = true;
+
+  function msg(t) { $('setupMsg').textContent = t || ''; }
+
+  function url(path) {
+    return base + path + (path.indexOf('?') >= 0 ? '&' : '?') + 'pin=' + encodeURIComponent(pin);
+  }
+
+  function api(path, body) {
+    return fetch(url(path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    });
+  }
+
+  function normalize(v) {
+    v = (v || '').trim().replace(/\/+$/, '');
+    if (!v) return '';
+    if (v.indexOf('http://') !== 0 && v.indexOf('https://') !== 0) v = 'http://' + v;
+    if (!/:\d+$/.test(v.replace('http://', '').replace('https://', ''))) v = v + ':8080';
+    return v;
+  }
+
+  function connect() {
+    msg('');
+    var b = normalize($('baseIn').value || location.origin);
+    var p = $('pinIn').value.trim();
+    if (!b) { msg('اكتب عنوان التلفون.'); return; }
+    if (!p) { msg('اكتب الرقم السري اللي على شاشة التلفون.'); return; }
+    var probe = new AbortController();
+    var timer = setTimeout(function () { probe.abort(); }, 6000);
+    fetch(b + '/api/ping', { signal: probe.signal, cache: 'no-store' })
+      .then(function () { clearTimeout(timer); return fetch(b + '/api/status?pin=' + encodeURIComponent(p)); })
+      .then(function (r) {
+        if (r.status === 401) { msg('الرقم السري غلط.'); return; }
+        base = b; pin = p;
+        localStorage.setItem('lm_base', base);
+        localStorage.setItem('lm_pin', pin);
+        start();
+      })
+      .catch(function () { msg('مش لاقي التلفون على العنوان ده. اتأكد إن التطبيق شغال و على نفس الواي فاي.'); });
+  }
+
+  function start() {
+    $('setup').classList.add('hidden');
+    $('main').classList.remove('hidden');
+    $('scr').src = base + '/stream?pin=' + encodeURIComponent(pin);
+    if (document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(function () {});
+    }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(function () {});
+    }
+    setInterval(check, 4000);
+  }
+
+  function check() {
+    var c = new AbortController();
+    var t = setTimeout(function () { c.abort(); }, 4000);
+    fetch(base + '/api/ping', { signal: c.signal, cache: 'no-store' })
+      .then(function () { clearTimeout(t); if (!alive) { alive = true; $('offline').classList.add('hidden'); $('scr').src = base + '/stream?pin=' + encodeURIComponent(pin) + '&t=' + Date.now(); } })
+      .catch(function () { clearTimeout(t); alive = false; $('offline').classList.remove('hidden'); });
+  }
+
+  var img = $('scr');
+  var startPt = null, startT = 0, moved = false;
+
+  function pos(e) {
+    var r = img.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  }
+
+  img.addEventListener('pointerdown', function (e) {
+    if (!alive) return;
+    startPt = pos(e); startT = Date.now(); moved = false;
+    try { img.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  });
+
+  img.addEventListener('pointermove', function (e) {
+    if (!startPt) return;
+    var p = pos(e);
+    if (Math.abs(p.x - startPt.x) > 0.02 || Math.abs(p.y - startPt.y) > 0.02) moved = true;
+    e.preventDefault();
+  });
+
+  img.addEventListener('pointerup', function (e) {
+    if (!startPt) return;
+    var p = pos(e);
+    var dt = Date.now() - startT;
+    var dx = p.x - startPt.x, dy = p.y - startPt.y;
+    var dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist < 0.025 && dt < 700) {
+      api('/api/tap', { x: p.x, y: p.y, ms: 60 });
+    } else if (dist < 0.025) {
+      api('/api/tap', { x: p.x, y: p.y, ms: 700 });
+    } else {
+      api('/api/swipe', { x1: startPt.x, y1: startPt.y, x2: p.x, y2: p.y, ms: Math.max(120, Math.min(dt, 900)) });
+    }
+    startPt = null;
+    e.preventDefault();
+  });
+
+  img.addEventListener('pointercancel', function () { startPt = null; });
+  img.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  Array.prototype.forEach.call(document.querySelectorAll('#bar button[data-key]'), function (b) {
+    b.addEventListener('click', function () { api('/api/key', { a: b.getAttribute('data-key') }); });
+  });
+
+  $('wakeBtn').addEventListener('click', function () { api('/api/key', { a: 'wake' }); });
+
+  $('blankBtn').addEventListener('click', function () {
+    blankOn = !blankOn;
+    api('/api/blank', { on: blankOn });
+    $('blankBtn').textContent = blankOn ? 'شاشة عادية' : 'شاشة سودا';
+  });
+
+  $('sendTxt').addEventListener('click', function () {
+    var t = $('txtIn').value;
+    if (!t) return;
+    api('/api/text', { t: t });
+    $('txtIn').value = '';
+  });
+
+  $('gear').addEventListener('click', function () {
+    $('main').classList.add('hidden');
+    $('setup').classList.remove('hidden');
+    $('baseIn').value = base;
+    $('pinIn').value = pin;
+  });
+
+  $('connectBtn').addEventListener('click', connect);
+  $('pinIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(); });
+
+  $('scanBtn').addEventListener('click', function () {
+    var found = $('found');
+    found.innerHTML = '';
+    msg('بيدوّر... استنى شوية.');
+    var here = location.hostname;
+    var prefixes = [];
+    var m = here.match(/^(\d+\.\d+\.\d+)\.\d+$/);
+    if (m) prefixes.push(m[1] + '.');
+    ['192.168.1.', '192.168.0.', '192.168.2.', '10.0.0.', '172.20.10.'].forEach(function (p) {
+      if (prefixes.indexOf(p) < 0) prefixes.push(p);
+    });
+    var hits = [];
+    var jobs = [];
+    prefixes.forEach(function (p) {
+      for (var i = 1; i < 255; i++) {
+        (function (host) {
+          var c = new AbortController();
+          var t = setTimeout(function () { c.abort(); }, 1500);
+          jobs.push(fetch('http://' + host + ':8080/api/ping', { mode: 'no-cors', cache: 'no-store', signal: c.signal })
+            .then(function () { clearTimeout(t); if (hits.indexOf(host) < 0) hits.push(host); })
+            .catch(function () { clearTimeout(t); }));
+        })(p + i);
+      }
+    });
+    Promise.all(jobs).then(function () {
+      if (!hits.length) { msg('ملقيتش تلفون. اتأكد إن التطبيق شغال و على نفس الواي فاي.'); return; }
+      msg('لقيت ' + hits.length + ' عنوان. دوس على اللي عايزه:');
+      hits.forEach(function (h) {
+        var b = document.createElement('button');
+        b.textContent = h;
+        b.dir = 'ltr';
+        b.addEventListener('click', function () { $('baseIn').value = 'http://' + h + ':8080'; msg(''); });
+        found.appendChild(b);
+      });
+    });
+  });
+
+  if (pin && localStorage.getItem('lm_base')) {
+    $('baseIn').value = localStorage.getItem('lm_base');
+    $('pinIn').value = pin;
+    var c = new AbortController();
+    var t = setTimeout(function () { c.abort(); }, 4000);
+    fetch(base + '/api/ping', { signal: c.signal, cache: 'no-store' })
+      .then(function () { clearTimeout(t); start(); })
+      .catch(function () { clearTimeout(t); });
+  } else {
+    $('baseIn').value = location.origin;
+  }
+})();
+</script>
+</body>
+</html>
