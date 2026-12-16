@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0f">
+<title>شاشة التلفون — افتح</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; background: #0b0b0f; color: #e8e8f0;
+    font-family: -apple-system, "Segoe UI", Roboto, "Noto Kufi Arabic", sans-serif; }
+  .wrap { max-width: 480px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 25px; margin: 6px 0 10px; }
+  p.lead { color: #9a9aac; font-size: 15px; line-height: 1.7; margin: 0 0 22px; }
+  label { display: block; font-size: 13px; color: #8a8a9c; margin: 16px 0 6px; }
+  input { width: 100%; padding: 14px; border-radius: 12px; border: 1px solid #2a2a38;
+    background: #15151d; color: #e8e8f0; font-size: 16px; }
+  button { width: 100%; padding: 15px; border-radius: 12px; border: 1px solid #2a2a38;
+    background: #1b1b26; color: #e8e8f0; font-size: 16px; font-family: inherit; margin-top: 12px; }
+  button.primary { background: #2f6bff; border-color: #2f6bff; color: #fff; font-weight: 600; }
+  button:active { opacity: .85; }
+  .msg { color: #ffb4b4; font-size: 14px; min-height: 20px; margin-top: 14px; }
+  .note { color: #8a8a9c; font-size: 13px; line-height: 1.7; margin-top: 8px; }
+  details { margin-top: 26px; border-top: 1px solid #1e1e29; padding-top: 16px; }
+  summary { cursor: pointer; color: #9a9aac; font-size: 14px; }
+  details p, details li { color: #8a8a9c; font-size: 14px; line-height: 1.8; }
+  .found { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .found button { width: auto; flex: 1 1 auto; margin-top: 0; padding: 10px 12px; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>شاشة التلفون</h1>
+  <p class="lead">اللينك ده بيفتح شاشة تلفونك على التابلت. لازم التلفون يكون مفتوح عليه تطبيق <b>Lege Mirror</b> و على نفس الواي فاي.</p>
+
+  <label>عنوان التلفون (IP)</label>
+  <input id="base" dir="ltr" placeholder="192.168.1.5" inputmode="decimal">
+
+  <label>الرقم السري</label>
+  <input id="pin" dir="ltr" inputmode="numeric" placeholder="1234">
+
+  <button id="open" class="primary">افتح الشاشة</button>
+  <button id="scan">دوّر على التلفون على الشبكة</button>
+  <div class="msg" id="msg"></div>
+  <div class="found" id="found"></div>
+
+  <details>
+    <summary>إزاي أعرف عنوان التلفون؟</summary>
+    <p>افتح تطبيق Lege Mirror على التلفون و دوس «٣) ابدأ العرض». العنوان و الرقم السري بيظهروا على شاشة التلفون. اكتبهم هنا مرة واحدة و هيتحفظوا.</p>
+    <p>لو العنوان بيتغير كل يوم: ثبّت عنوان التلفون من إعدادات الراوتر (DHCP reservation) عشان تفضل تستخدم نفس اللينك.</p>
+  </details>
+
+  <details>
+    <summary>ليه الصفحة دي مش بتعرض الشاشة لوحدها؟</summary>
+    <p>لأن اللينك ده فاتح على <span dir="ltr">https</span> و التلفون بيبعت على الشبكة المحلية بـ<span dir="ltr">http</span>. المتصفحات بتمنع أي صفحة آمنة إنها تتصل بعنوان غير آمن، فالزرار هنا بيفتح الصفحة من التلفون نفسه (على نفس الشبكة) و هي اللي بتعرض الشاشة و تتحكم.</p>
+  </details>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var saved = localStorage.getItem('lm_phone') || '';
+  var savedPin = localStorage.getItem('lm_pin') || '';
+  $('base').value = saved;
+  $('pin').value = savedPin;
+
+  function msg(t) { $('msg').textContent = t || ''; }
+
+  function normalize(v) {
+    v = (v || '').trim().replace(/\/+$/, '');
+    if (!v) return '';
+    v = v.replace(/^https?:\/\//, '');
+    if (!/:\d+$/.test(v)) v = v + ':8080';
+    return 'http://' + v;
+  }
+
+  $('open').addEventListener('click', function () {
+    var b = normalize($('base').value);
+    var p = $('pin').value.trim();
+    if (!b) { msg('اكتب عنوان التلفون الأول (زي 192.168.1.5).'); return; }
+    if (!p) { msg('اكتب الرقم السري اللي على شاشة التلفون.'); return; }
+    localStorage.setItem('lm_phone', b.replace('http://', '').replace(':8080', ''));
+    localStorage.setItem('lm_pin', p);
+    msg('');
+    location.href = b + '/?pin=' + encodeURIComponent(p);
+  });
+
+  $('scan').addEventListener('click', function () {
+    if (location.protocol !== 'http:') {
+      msg('التدوير مايشتغلش من صفحة https. اكتب العنوان من شاشة التلفون، أو افتح الصفحة من التلفون نفسه.');
+      return;
+    }
+    var hits = [];
+    var jobs = [];
+    var prefixes = ['192.168.1.', '192.168.0.', '192.168.2.', '10.0.0.', '172.20.10.'];
+    msg('بيدوّر... استنى شوية.');
+    $('found').innerHTML = '';
+    prefixes.forEach(function (p) {
+      for (var i = 1; i < 255; i++) {
+        (function (host) {
+          var c = new AbortController();
+          var t = setTimeout(function () { c.abort(); }, 1200);
+          jobs.push(fetch('http://' + host + ':8080/api/ping', { mode: 'no-cors', cache: 'no-store', signal: c.signal })
+            .then(function () { clearTimeout(t); if (hits.indexOf(host) < 0) hits.push(host); })
+            .catch(function () { clearTimeout(t); }));
+        })(p + i);
+      }
+    });
+    Promise.all(jobs).then(function () {
+      if (!hits.length) { msg('ملقيتش تلفون. اتأكد إن التطبيق شغال و على نفس الواي فاي.'); return; }
+      msg('لقيت ' + hits.length + ' عنوان. دوس على اللي عايزه:');
+      hits.forEach(function (h) {
+        var b = document.createElement('button');
+        b.textContent = h;
+        b.dir = 'ltr';
+        b.addEventListener('click', function () { $('base').value = h; msg(''); });
+        $('found').appendChild(b);
+      });
+    });
+  });
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(function () {});
+  }
+})();
+</script>
+</body>
+</html>
